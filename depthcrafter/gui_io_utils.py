@@ -540,7 +540,7 @@ def save_depth_visual_as_png_sequence_util(
         
         for i, frame_float in enumerate(depth_frames_normalized):
             frame_uint16 = (np.clip(frame_float, 0, 1) * 65535.0).astype(np.uint16)
-            frame_filename = os.path.join(png_dir_path, f"frame_{i:05d}.png")
+            frame_filename = os.path.join(png_dir_path, f"frame_{i + 1:05d}.png")
             imageio.imwrite(frame_filename, frame_uint16)
         
         _logger.debug(f"Saved PNG sequence to {png_dir_path}")
@@ -586,7 +586,7 @@ def save_depth_visual_as_exr_sequence_util(
 
         for i in range(num_frames):
             frame_data_float32 = depth_frames_normalized[i].astype(np.float32)
-            output_exr_filepath = os.path.join(exr_sequence_output_dir, f"{sequence_subfolder_name}_{i:05d}.exr")
+            output_exr_filepath = os.path.join(exr_sequence_output_dir, f"{sequence_subfolder_name}_{i + 1:05d}.exr")
 
             try:
                 header = OpenEXR.Header(width, height)

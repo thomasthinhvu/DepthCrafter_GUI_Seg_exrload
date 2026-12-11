@@ -34,6 +34,10 @@ CVPR 2025， **Highlight**
   <img src="tools/my_modification_gui.png" alt="DepthCrafter GUI Seg with Shot Queue" width="900" />
 </div>
 
+*   `[26-12-11]`
+
+    *   **Sequence numbering:** output sequences start at frame 1 (`<shot>_depth.00001.exr`, `frame_00001.png`) instead of frame 0. This covers the merged segment outputs and the full-video PNG and EXR sequences. The CLI tools `inference.py` and `tools/npz_to_exr.py` still start at 0.
+
 *   `[26-11-09]`
 
     *   **Progress bars:** the top bar shows the current shot: percent, elapsed time and ETA, drawn in the middle of the bar. The bottom bar shows the whole run counted in shots: total percent, the running shot and ETA.

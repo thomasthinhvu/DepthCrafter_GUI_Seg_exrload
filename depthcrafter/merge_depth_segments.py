@@ -426,7 +426,7 @@ def _determine_output_path(
 
     if out_format in ["png_sequence", "exr_sequence"]:
         # For sequences, the output path is a new subfolder within target_output_dir.
-        # EXR sequences use the bare output name ("<shot>_depth/<shot>_depth.00000.exr");
+        # EXR sequences use the bare output name ("<shot>_depth/<shot>_depth.00001.exr");
         # PNG sequences keep the "_png_seq" folder suffix.
         if out_format == "exr_sequence":
             subfolder_name = effective_base_filename
@@ -464,18 +464,19 @@ def _save_output_to_disk(video_data: np.ndarray, save_path: str, out_format: str
 
     # PNG frames are named "<source>_Z_<frame>" so they match the source clip;
     # without a source name they fall back to "frame_<frame>".
+    # Sequence numbers start at 00001, the usual convention for Nuke and After Effects.
     frame_prefix = f"{file_stem}_Z" if file_stem else "frame"
     try:
         if out_format == "png_sequence":
             for i, frame_f in enumerate(video_data):
                 frame_u16 = (np.clip(frame_f, 0, 1) * 65535.0).astype(np.uint16)
-                imageio.imwrite(os.path.join(save_path, f"{frame_prefix}_{i:05d}.png"), frame_u16)
+                imageio.imwrite(os.path.join(save_path, f"{frame_prefix}_{i + 1:05d}.png"), frame_u16)
             _logger.debug(f"Successfully saved {len(video_data)} PNGs in {save_path}")
         elif out_format == "exr_sequence":
             if not _HAS_OPENEXR:
                 _logger.warning("OpenEXR/Imath libraries not found. EXR sequence save skipped.")
                 raise ImportError("OpenEXR/Imath missing for EXR sequence.")
-            # Frames take the folder's name, e.g. "<shot>_depth/<shot>_depth.00000.exr",
+            # Frames take the folder's name, e.g. "<shot>_depth/<shot>_depth.00001.exr",
             # so the sequence reads as a numbered file pattern.
             seq_name = os.path.basename(os.path.normpath(save_path))
             # Remove frames left by an earlier run, so a shorter run leaves no stale tail.
@@ -485,10 +486,10 @@ def _save_output_to_disk(video_data: np.ndarray, save_path: str, out_format: str
             saved_count, failed_count = 0,0
             for i, frame_f in enumerate(video_data):
                 try:
-                    save_single_frame_exr(frame_f.astype(np.float32), os.path.join(save_path, f"{seq_name}.{i:05d}.exr"))
+                    save_single_frame_exr(frame_f.astype(np.float32), os.path.join(save_path, f"{seq_name}.{i + 1:05d}.exr"))
                     saved_count +=1
                 except Exception as e_exr_frame:
-                    _logger.error(f"  ERROR saving EXR frame {i}: {e_exr_frame}. Skipping.")
+                    _logger.error(f"  ERROR saving EXR frame {i + 1}: {e_exr_frame}. Skipping.")
                     failed_count +=1
             _logger.info(f"Saved {saved_count}/{len(video_data)} EXRs in {save_path}")
             if failed_count > 0:
