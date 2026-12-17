@@ -1809,7 +1809,7 @@ class DepthCrafterGUI:
         self.widgets_to_disable_during_processing.append(self.save_final_json_cb); row_idx +=1
 
         # Process as Segments
-        self.process_as_segments_cb = ttk.Checkbutton(fs_frame, text="Process as Segments (Low VRAM Mode)", variable=self.process_as_segments_var, command=self.toggle_merge_related_options_active_state)
+        self.process_as_segments_cb = ttk.Checkbutton(fs_frame, text="Always process as segments (merge options)", variable=self.process_as_segments_var, command=self.toggle_merge_related_options_active_state)
         self.process_as_segments_cb.grid(row=row_idx, column=0, columnspan=2, sticky="w", padx=5, pady=2)
         _create_hover_tooltip(self.process_as_segments_cb, "process_as_segments")
         self.widgets_to_disable_during_processing.append(self.process_as_segments_cb); row_idx += 1

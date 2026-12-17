@@ -48,6 +48,7 @@ CVPR 2025， **Highlight**
     *   **Auto segments (new default):** when "Process as Segments" is off, a source switches to segment mode only if its whole clip would need more than half of the system RAM in full-video mode. Shorter clips stay in full-video mode, which blends overlapping windows and has no seams. The log shows "Auto segments" when it switches. Turn off "Auto segments for clips too long for RAM" to keep full-video mode for every clip.
     *   **Process as Segments help text:** segment mode no longer saves VRAM, since the sliding window limits VRAM in both modes. It keeps RAM low for very long clips and saves each segment to disk as it finishes. It creates a seam at each boundary because segments do not overlap.
     *   **Merge options follow Auto:** the Merged Output Options (dithering, gamma, normalization, alignment, Keep intermediate NPZ) stay enabled when Auto segments is on, because a long clip may be processed as segments without the checkbox ticked. They apply only to segment outputs. Full-video output uses the Full-Video Output format instead.
+    *   **Process as Segments renamed:** the checkbox is now "Always process as segments (merge options)", since segment mode no longer saves VRAM. Tick it only for the merge options or Keep intermediate NPZ. Leave it off for normal clips: full-video mode runs at the same speed for clips up to one window, and has no seams or merge step.
 
 *   `[26-12-11]`
 
