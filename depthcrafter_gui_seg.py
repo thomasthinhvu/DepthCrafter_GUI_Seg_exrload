@@ -30,6 +30,7 @@ _logger = logging.getLogger(__name__)
 from depthcrafter.depthcrafter_logic import DepthCrafterDemo
 from depthcrafter.progress import set_progress_listener
 from depthcrafter.vram_guard import DEFAULT_VRAM_LIMIT_PERCENT, clamp_vram_limit_percent
+from depthcrafter import memory_plan
 
 # Import GUI-specific utilities from extension modules
 from depthcrafter.gui_video_utils import (
@@ -262,6 +263,7 @@ class DepthCrafterGUI:
         self.window_size = tk.IntVar(value=110)
         self.overlap = tk.IntVar(value=25)
         self.process_as_segments_var = tk.BooleanVar(value=False)
+        self.auto_segments_var = tk.BooleanVar(value=True)
         self.save_final_output_json_var = tk.BooleanVar(value=False)
         self.merge_output_format_var = tk.StringVar(value="mp4")
         self.merge_alignment_method_var = tk.StringVar(value="Shift & Scale")
@@ -315,6 +317,7 @@ class DepthCrafterGUI:
             "window_size": self.window_size,
             "overlap": self.overlap,
             "process_as_segments_var": self.process_as_segments_var,
+            "auto_segments_var": self.auto_segments_var,
             "save_final_output_json_var": self.save_final_output_json_var,
             "merge_output_format_var": self.merge_output_format_var,
             "merge_alignment_method_var": self.merge_alignment_method_var,
@@ -974,7 +977,10 @@ class DepthCrafterGUI:
             self.status_message_var.set(f"Merge Error: {e.__class__.__name__} for {original_basename}")
             return False, f"N/A (Merge failed due to {e.__class__.__name__})"
         
-    def _initialize_master_metadata_entry(self, original_basename, job_info_for_original_details, total_expected_jobs_for_this_video):
+    def _initialize_master_metadata_entry(self, original_basename, job_info_for_original_details, total_expected_jobs_for_this_video, processed_as_segments=None):
+        # processed_as_segments is the mode decided for this source (manual or Auto); the checkbox is the default
+        if processed_as_segments is None:
+            processed_as_segments = self.process_as_segments_var.get()
         entry = {
             "original_video_basename": original_basename,
             "original_video_details": {
@@ -991,13 +997,13 @@ class DepthCrafterGUI:
                 "process_max_frames_setting": self.process_length.get(),
                 "gui_window_size_setting": self.window_size.get(),
                 "gui_overlap_setting": self.overlap.get(),
-                "processed_as_segments": self.process_as_segments_var.get(),
+                "processed_as_segments": processed_as_segments,
             },
             "jobs_info": [], "overall_status": "pending",
             "total_expected_jobs": total_expected_jobs_for_this_video,
             "completed_successful_jobs": 0, "completed_failed_jobs": 0,
         }
-        if self.process_as_segments_var.get():
+        if processed_as_segments:
             entry["global_processing_settings"]["segment_definition_output_window_frames"] = job_info_for_original_details.get("gui_desired_output_window_frames", self.window_size.get())
             entry["global_processing_settings"]["segment_definition_output_overlap_frames"] = job_info_for_original_details.get("gui_desired_output_overlap_frames", self.overlap.get())
         return entry
@@ -1807,6 +1813,12 @@ class DepthCrafterGUI:
         self.process_as_segments_cb.grid(row=row_idx, column=0, columnspan=2, sticky="w", padx=5, pady=2)
         _create_hover_tooltip(self.process_as_segments_cb, "process_as_segments")
         self.widgets_to_disable_during_processing.append(self.process_as_segments_cb); row_idx += 1
+
+        # Auto: switch long clips to segments when the whole clip would not fit in RAM
+        self.auto_segments_cb = ttk.Checkbutton(fs_frame, text="Auto segments for clips too long for RAM", variable=self.auto_segments_var)
+        self.auto_segments_cb.grid(row=row_idx, column=0, columnspan=2, sticky="w", padx=5, pady=2)
+        _create_hover_tooltip(self.auto_segments_cb, "auto_segments")
+        self.widgets_to_disable_during_processing.append(self.auto_segments_cb); row_idx += 1
 
         # Full-Video Output Format (used when Process as Segments is OFF)
         ttk.Label(fs_frame, text="Full-Video Output:").grid(row=row_idx, column=0, sticky="e", padx=5, pady=2)
@@ -2789,7 +2801,16 @@ class DepthCrafterGUI:
             
             jobs_to_process_for_this_source = []
             is_segment_processing = self.process_as_segments_var.get()
-            
+            if not is_segment_processing and self.auto_segments_var.get():
+                # Auto: long clips switch to segments so the whole clip never has to sit in RAM
+                raw_frames_for_auto = base_job_info_initial.get("original_video_raw_frame_count", 0)
+                if gui_len_setting > 0:
+                    raw_frames_for_auto = min(raw_frames_for_auto, gui_len_setting)
+                if memory_plan.needs_segments_for_ram(raw_frames_for_auto, self.target_height.get(), self.target_width.get()):
+                    is_segment_processing = True
+                    _logger.info(f"Auto segments: {original_basename} ({raw_frames_for_auto} frames) would need more than "
+                                 f"{int(memory_plan.AUTO_SEGMENT_RAM_FRACTION * 100)}% of RAM in full-video mode. Processing as segments.")
+
             # B. Decide on the actual job list (segments or full video)
             if is_segment_processing:
                 if not all_potential_segments_for_video:
@@ -2842,9 +2863,10 @@ class DepthCrafterGUI:
             # C. Initialize Master Metadata for this video/sequence
             total_expected_jobs_overall = len(all_potential_segments_for_video) if is_segment_processing else 1
             all_videos_master_metadata[current_video_path] = self._initialize_master_metadata_entry(
-                original_basename, 
+                original_basename,
                 base_job_info_initial,
-                total_expected_jobs_overall
+                total_expected_jobs_overall,
+                processed_as_segments=is_segment_processing,
             )
             master_meta_for_this_vid = all_videos_master_metadata[current_video_path]
             
