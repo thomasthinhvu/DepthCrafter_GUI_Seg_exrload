@@ -34,6 +34,15 @@ CVPR 2025， **Highlight**
   <img src="tools/my_modification_gui.png" alt="DepthCrafter GUI Seg with Shot Queue" width="900" />
 </div>
 
+*   `[26-12-17]`
+
+    *   **VRAM use no longer grows with clip length:** the whole clip used to be copied to the GPU, and every decoded frame was gathered there before it was written out. Now the clip stays in system RAM and moves to the GPU one chunk at a time, for the embeddings, the noise and VAE encode, and the decode. Decoded frames go to RAM as they come out.
+    *   **VRAM Limit (%):** new setting (default 90, range 50 to 100). It caps the CUDA allocator at that share of total VRAM, and never more than other apps leave free. Above the cap the driver no longer spills into shared system memory, which made the render slow and the desktop lag at 99 to 100%.
+    *   **Automatic step-down on out-of-memory:** if a shot still runs out of VRAM, its window size is halved (down to 16, with the overlap set to a quarter of the window), then its decode chunk is halved. The shot keeps going instead of failing or hanging, and the log says what changed. A shot that steps down can differ slightly from one run at the full settings, because the window boundaries move.
+    *   **Allocator setting (Linux):** `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` is set by default to reduce VRAM fragmentation between windows. It is not set on Windows, where this PyTorch build does not support it.
+    *   **VRAM log:** each shot logs its peak VRAM (`VRAM peak (<shot>): ... GB allocated`), so you can see how close it came to the limit.
+    *   **Noise augmentation per chunk:** the noise is drawn chunk by chunk, not for the whole clip at once, so for the same seed the output can differ slightly from earlier versions. The change is at the noise level.
+
 *   `[26-12-11]`
 
     *   **Sequence numbering:** output sequences start at frame 1 (`<shot>_depth.00001.exr`, `frame_00001.png`) instead of frame 0. This covers the merged segment outputs and the full-video PNG and EXR sequences. The CLI tools `inference.py` and `tools/npz_to_exr.py` still start at 0.

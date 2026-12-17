@@ -5,7 +5,14 @@ is automatic: CUDA if available, then Apple MPS, then CPU.
 """
 
 import os
+import sys
 import time
+
+# Let the CUDA caching allocator grow and shrink segments instead of fragmenting VRAM across
+# windows of different sizes. Only set on Linux: the Windows PyTorch build does not support it.
+# This must run before the first CUDA allocation, so it lives here, next to the first torch use.
+if sys.platform.startswith("linux"):
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 import torch
 

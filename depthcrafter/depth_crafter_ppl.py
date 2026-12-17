@@ -1,3 +1,4 @@
+import inspect
 from typing import Callable, Dict, List, Optional, Union
 
 import numpy as np
@@ -79,6 +80,50 @@ class DepthCrafterPipeline(StableVideoDiffusionPipeline):
             )
         video_latents = torch.cat(video_latents, dim=0)
         return video_latents
+
+    @torch.inference_mode()
+    def decode_latents(
+        self,
+        latents: torch.Tensor,
+        num_frames: int,
+        decode_chunk_size: int = 14,
+    ) -> torch.Tensor:
+        """
+        Decode the whole clip from VAE latents, one chunk at a time.
+
+        Replaces the diffusers version, which decoded every frame on the device and only then
+        cast the full clip to float32 there. Here each decoded chunk moves to CPU RAM right
+        away, so VRAM holds one chunk of decoded frames at a time.
+
+        Args:
+            latents (torch.Tensor): Latents in shape [b, t, c, h, w].
+            num_frames (int): Number of frames in the clip.
+            decode_chunk_size (int): Number of frames decoded per VAE call.
+
+        Returns:
+            torch.Tensor: Frames in shape [b, c, t, h, w], float32, on the CPU.
+        """
+        latents = latents.flatten(0, 1)  # [b*t, c, h, w]
+        latents = 1 / self.vae.config.scaling_factor * latents
+
+        accepts_num_frames = "num_frames" in set(
+            inspect.signature(self.vae.forward).parameters.keys()
+        )
+
+        total = latents.shape[0]
+        frames = None
+        for i in range(0, total, decode_chunk_size):
+            chunk = latents[i : i + decode_chunk_size]
+            decode_kwargs = {"num_frames": chunk.shape[0]} if accepts_num_frames else {}
+            decoded = self.vae.decode(chunk, **decode_kwargs).sample.float().cpu()
+            if frames is None:
+                frames = torch.empty((total, *decoded.shape[1:]), dtype=torch.float32)
+            frames[i : i + decoded.shape[0]] = decoded
+            del decoded
+
+        # [b*t, c, h, w] -> [b, c, t, h, w]
+        frames = frames.reshape(-1, num_frames, *frames.shape[1:]).permute(0, 2, 1, 3, 4)
+        return frames
 
     @staticmethod
     def check_inputs(video: Union[torch.Tensor, np.ndarray], height: int, width: int):
@@ -171,13 +216,19 @@ class DepthCrafterPipeline(StableVideoDiffusionPipeline):
         # corresponds to doing no classifier free guidance.
         self._guidance_scale = guidance_scale
 
-        # 3. Encode input video
+        # 3. Prepare the input video. The whole clip stays in CPU RAM; only one chunk at a
+        # time is moved to the device and mapped to [-1, 1]. VRAM therefore does not grow
+        # with the clip length, and the per-frame math is the same as the old full-clip copy.
         if isinstance(video, np.ndarray):
             video = torch.from_numpy(video.transpose(0, 3, 1, 2))
         else:
             assert isinstance(video, torch.Tensor)
-        video = video.to(device=device, dtype=self.dtype)
-        video = video * 2.0 - 1.0  # [0,1] -> [-1,1], in [t, c, h, w]
+        video = video.cpu()
+        chunk_len = decode_chunk_size
+
+        def load_chunk(start: int, end: int) -> torch.Tensor:
+            # [0,1] -> [-1,1] on the device, in [chunk, c, h, w]
+            return video[start:end].to(device=device, dtype=self.dtype) * 2.0 - 1.0
 
         if track_time:
             start_event = make_timing_event()
@@ -186,18 +237,16 @@ class DepthCrafterPipeline(StableVideoDiffusionPipeline):
             decode_event = make_timing_event()
             start_event.record()
 
-        video_embeddings = self.encode_video(
-            video, chunk_size=decode_chunk_size
-        ).unsqueeze(
-            0
-        )  # [1, t, 1024]
+        embedding_chunks = []
+        for start in range(0, num_frames, chunk_len):
+            embedding_chunks.append(
+                self.encode_video(load_chunk(start, start + chunk_len), chunk_size=chunk_len)
+            )
+        video_embeddings = torch.cat(embedding_chunks, dim=0).unsqueeze(0)  # [1, t, 1024]
+        del embedding_chunks
         cuda_empty_cache()
-        # 4. Encode input image using VAE
-        noise = randn_tensor(
-            video.shape, generator=generator, device=device, dtype=video.dtype
-        )
-        video = video + noise_aug_strength * noise  # in [t, c, h, w]
 
+        # 4. Encode input video using VAE, chunk by chunk, with the noise augmentation applied per chunk
         # pdb.set_trace()
         needs_upcasting = (
             self.vae.dtype == torch.float16 and self.vae.config.force_upcast
@@ -205,12 +254,19 @@ class DepthCrafterPipeline(StableVideoDiffusionPipeline):
         if needs_upcasting:
             self.vae.to(dtype=torch.float32)
 
-        video_latents = self.encode_vae_video(
-            video.to(self.vae.dtype),
-            chunk_size=decode_chunk_size,
-        ).unsqueeze(
-            0
-        )  # [1, t, c, h, w]
+        latent_chunks = []
+        for start in range(0, num_frames, chunk_len):
+            chunk = load_chunk(start, start + chunk_len)  # in [chunk, c, h, w]
+            noise = randn_tensor(
+                chunk.shape, generator=generator, device=device, dtype=chunk.dtype
+            )
+            chunk = chunk + noise_aug_strength * noise
+            latent_chunks.append(
+                self.encode_vae_video(chunk.to(self.vae.dtype), chunk_size=chunk_len)
+            )
+            del chunk, noise
+        video_latents = torch.cat(latent_chunks, dim=0).unsqueeze(0)  # [1, t, c, h, w]
+        del latent_chunks
 
         if track_time:
             encode_event.record()

@@ -13,6 +13,7 @@ _logger = logging.getLogger(__name__)
 from diffusers.training_utils import set_seed
 from depthcrafter.depth_crafter_ppl import DepthCrafterPipeline
 from depthcrafter.device_utils import cuda_empty_cache, pick_device, pick_dtype
+from depthcrafter import vram_guard
 from depthcrafter.unet import DiffusersUNetSpatioTemporalConditionModelDepthCrafter
 
 # --- GUI Extension Imports ---
@@ -59,6 +60,7 @@ from typing import Optional, Tuple, List, Dict, Union
 
 # --- Global Configuration Flags ---
 _ENABLE_XFORMERS_ATTENTION = True # Set to True or False to enable/disable xFormers.
+DEFAULT_DECODE_CHUNK_SIZE = 4 # Frames per VAE encode/decode call; matches the pipeline default.
 
 class DepthCrafterDemo:
     def __init__(
@@ -66,13 +68,16 @@ class DepthCrafterDemo:
         unet_path: str, 
         pre_train_path: str, 
         cpu_offload: Union[str, None] = "model", 
-        use_cudnn_benchmark: bool = False, 
-        local_files_only: bool = False, 
-        disable_xformers=False
+        use_cudnn_benchmark: bool = False,
+        local_files_only: bool = False,
+        disable_xformers=False,
+        vram_limit_percent=vram_guard.DEFAULT_VRAM_LIMIT_PERCENT,
     ):
         torch.backends.cudnn.benchmark = use_cudnn_benchmark
         self.device = pick_device()
         self.dtype = pick_dtype(self.device)
+        # Cap VRAM before the model loads, so the cap is measured against the desktop's usage only
+        vram_guard.apply_vram_limit(self.device, vram_limit_percent)
         # fp16 weights are stored as a "fp16" variant; fp32 (CPU) loads the default files
         variant = "fp16" if self.dtype == torch.float16 else None
         _logger.info(f"Running on device '{self.device}' with dtype {self.dtype}.")
@@ -365,30 +370,69 @@ class DepthCrafterDemo:
             job_specific_metadata["_individual_metadata_path"] = None
         return None, job_specific_metadata
 
+    def _restore_vae_dtype(self) -> None:
+        # The pipeline upcasts the VAE to fp32 for encoding; an out-of-memory error can stop it
+        # before it casts back. Restore the working dtype so later shots run as before.
+        vae = getattr(self.pipe, "vae", None)
+        if vae is not None and self.device == "cuda" and vae.dtype != self.dtype:
+            vae.to(dtype=self.dtype)
+
     def _perform_inference(self, actual_frames_to_process: np.ndarray,
                            guidance_scale: float, num_denoising_steps: int,
                            pipe_call_window_size: int, pipe_call_overlap: int,
                            segment_job_info: Optional[dict],
-                           actual_processed_height: int, actual_processed_width: int # <--- RENAMED
+                           actual_processed_height: int, actual_processed_width: int, # <--- RENAMED
+                           decode_chunk_size: int = DEFAULT_DECODE_CHUNK_SIZE,
                            ) -> np.ndarray:
         current_pipe_window_for_call = pipe_call_window_size
         current_pipe_overlap_for_call = pipe_call_overlap
-        if segment_job_info: 
+        if segment_job_info:
             current_pipe_window_for_call = actual_frames_to_process.shape[0]
             current_pipe_overlap_for_call = 0
+        current_decode_chunk = decode_chunk_size
 
         _logger.debug(f"Starting inference: Frames: {actual_frames_to_process.shape[0]}, Res: {actual_frames_to_process.shape[1]}x{actual_frames_to_process.shape[2]}, Scale: {guidance_scale}, Steps: {num_denoising_steps}, Win: {current_pipe_window_for_call}, Ovlp: {current_pipe_overlap_for_call}")
-        with torch.inference_mode():
-            res = self.pipe(
-                actual_frames_to_process,
-                height=actual_processed_height, # <--- USE RENAMED PARAM
-                width=actual_processed_width,   # <--- USE RENAMED PARAM
-                output_type="np",
-                guidance_scale=guidance_scale,
-                num_inference_steps=num_denoising_steps,
-                window_size=current_pipe_window_for_call,
-                overlap=current_pipe_overlap_for_call,
-            ).frames[0]
+        while True:
+            out_of_memory = False
+            try:
+                with torch.inference_mode():
+                    res = self.pipe(
+                        actual_frames_to_process,
+                        height=actual_processed_height, # <--- USE RENAMED PARAM
+                        width=actual_processed_width,   # <--- USE RENAMED PARAM
+                        output_type="np",
+                        guidance_scale=guidance_scale,
+                        num_inference_steps=num_denoising_steps,
+                        window_size=current_pipe_window_for_call,
+                        overlap=current_pipe_overlap_for_call,
+                        decode_chunk_size=current_decode_chunk,
+                    ).frames[0]
+            except Exception as exc:
+                if self.device != "cuda" or not vram_guard.is_cuda_oom(exc):
+                    raise
+                out_of_memory = True
+            if not out_of_memory:
+                break
+
+            # Handle the error outside the except block, so the failed attempt's tensors are released first
+            step = vram_guard.next_lower_settings(
+                current_pipe_window_for_call, current_pipe_overlap_for_call, current_decode_chunk
+            )
+            if step is None:
+                raise RuntimeError(
+                    f"Out of VRAM even at window {current_pipe_window_for_call} and decode chunk "
+                    f"{current_decode_chunk} (the VRAM Limit may be too low for this GPU). "
+                    "Try Process as Segments (Low VRAM Mode) or a smaller target size."
+                )
+            new_window, new_overlap, new_chunk = step
+            _logger.warning(
+                f"Out of VRAM at window {current_pipe_window_for_call}, decode chunk {current_decode_chunk}. "
+                f"Retrying this shot with window {new_window}, overlap {new_overlap}, decode chunk {new_chunk}."
+            )
+            current_pipe_window_for_call, current_pipe_overlap_for_call, current_decode_chunk = new_window, new_overlap, new_chunk
+            gc.collect()
+            vram_guard.release_cuda_memory()
+            self._restore_vae_dtype()
         _logger.debug(f"Inference completed. Result shape: {res.shape}")
 
         if res.ndim == 4 and res.shape[-1] > 1: 
@@ -614,11 +658,13 @@ class DepthCrafterDemo:
                 segment_job_info, save_final_output_json_config_passed_in
             )
 
+        vram_guard.reset_vram_peak()
         inference_result = self._perform_inference(
             actual_frames_to_process, guidance_scale, num_denoising_steps,
             pipe_call_window_size, pipe_call_overlap, segment_job_info,
             actual_processed_h, actual_processed_w
             )
+        vram_guard.log_vram_peak(original_video_basename)
 
         if inference_result is not None and inference_result.ndim >= 3: # Should be (T, H, W)
             job_specific_metadata["processed_height"] = inference_result.shape[1]

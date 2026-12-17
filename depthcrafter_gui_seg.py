@@ -29,6 +29,7 @@ _logger = logging.getLogger(__name__)
 # Import the backend logic class
 from depthcrafter.depthcrafter_logic import DepthCrafterDemo
 from depthcrafter.progress import set_progress_listener
+from depthcrafter.vram_guard import DEFAULT_VRAM_LIMIT_PERCENT, clamp_vram_limit_percent
 
 # Import GUI-specific utilities from extension modules
 from depthcrafter.gui_video_utils import (
@@ -253,6 +254,7 @@ class DepthCrafterGUI:
         self.inference_steps = tk.IntVar(value=5)
         self.seed = tk.IntVar(value=42)
         self.cpu_offload = tk.StringVar(value="model")
+        self.vram_limit_percent = tk.IntVar(value=DEFAULT_VRAM_LIMIT_PERCENT)
         self.use_cudnn_benchmark = tk.BooleanVar(value=False)
         self.process_length = tk.IntVar(value=-1)
         self.target_fps = tk.DoubleVar(value=-1.0)
@@ -304,6 +306,7 @@ class DepthCrafterGUI:
             "inference_steps": self.inference_steps,
             "seed": self.seed,
             "cpu_offload": self.cpu_offload,
+            "vram_limit_percent": self.vram_limit_percent,
             "use_cudnn_benchmark": self.use_cudnn_benchmark,
             "process_length": self.process_length,
             "target_fps": self.target_fps,
@@ -1730,6 +1733,13 @@ class DepthCrafterGUI:
         _create_hover_tooltip(self.combo_cpu_offload, "cpu_offload")
         self.widgets_to_disable_during_processing.append(self.combo_cpu_offload); row_idx += 1
 
+        # VRAM Limit (cap on CUDA allocations, see depthcrafter/vram_guard.py)
+        ttk.Label(main_params_frame, text="VRAM Limit (%):").grid(row=row_idx, column=0, sticky="e", padx=5, pady=2)
+        self.spin_vram_limit = ttk.Spinbox(main_params_frame, from_=50, to=100, increment=5, textvariable=self.vram_limit_percent, width=17)
+        self.spin_vram_limit.grid(row=row_idx, column=1, padx=5, pady=2, sticky="w")
+        _create_hover_tooltip(self.spin_vram_limit, "vram_limit")
+        self.widgets_to_disable_during_processing.append(self.spin_vram_limit); row_idx += 1
+
         # EXR Input Transform
         ttk.Label(main_params_frame, text="EXR Input Transform:").grid(row=row_idx, column=0, sticky="e", padx=5, pady=2)
         self.combo_exr_transform = ttk.Combobox(main_params_frame, textvariable=self.exr_transform_var, values=list(EXR_TRANSFORMS), width=17, state="readonly")
@@ -2434,6 +2444,13 @@ class DepthCrafterGUI:
             self._queue_refresh_row(item)
             self._schedule_autosave()
 
+    def _read_vram_limit_percent(self):
+        # A half-typed value in the spinbox must not stop the run, so fall back to the default
+        try:
+            return clamp_vram_limit_percent(self.vram_limit_percent.get())
+        except (tk.TclError, ValueError):
+            return DEFAULT_VRAM_LIMIT_PERCENT
+
     def _clear_vram_between_shots(self):
         gc.collect()
         if torch.cuda.is_available():
@@ -2663,6 +2680,7 @@ class DepthCrafterGUI:
                 use_cudnn_benchmark=self.use_cudnn_benchmark.get(),
                 local_files_only=self.use_local_models_only_var.get(),
                 disable_xformers=disable_xformers_for_run,
+                vram_limit_percent=self._read_vram_limit_percent(),
             )
         except Exception as e:
             _logger.exception(f"CRITICAL: Failed to initialize DepthCrafterDemo: {e}")

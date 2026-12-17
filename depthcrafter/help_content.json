@@ -36,6 +36,9 @@
   "cpu_offload": {
     "text": "Moves parts of the model (like UNet, VAE) to CPU RAM when not actively used to save VRAM on the GPU.\n- 'model': Offloads the entire main model pipeline when it's idle between certain operations. Can save significant VRAM but introduces latency when moving data back and forth.\n- 'sequential': More fine-grained offloading of components within the model's execution flow. Balances VRAM savings and speed.\n- '': No offloading. Fastest if you have ample VRAM, but may cause out-of-memory errors on VRAM-constrained systems.\nThis option primarily affects the Diffusers pipeline components."
   },
+  "vram_limit": {
+    "text": "Caps how much of the GPU's VRAM the run may allocate, as a percentage of total VRAM. The cap is also lowered to what other apps leave free.\n- Above the cap, the run does not spill into shared system memory (which makes it very slow and can make the desktop lag). Instead it lowers the window size and then the decode chunk for that shot, and keeps going.\n- Lower values (for example 80) leave more room for the desktop and other apps. Higher values (for example 95) allow larger windows before any step-down happens.\n- The log prints the VRAM peak for each shot, so you can see how close a shot came to the cap."
+  },
   "cudnn_benchmark": {
     "text": "Enables cuDNN auto-tuner. When enabled, cuDNN will try to find the optimal algorithms for the specific hardware and input sizes at the beginning of processing.\nThis can lead to faster execution after an initial warm-up period, but the warm-up itself can take time. Best for consistent input sizes.\nOnly applicable for Nvidia GPUs. If you change this setting, a full restart of the script might be needed for it to take effect properly for the model initialization."
   },
