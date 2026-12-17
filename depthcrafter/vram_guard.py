@@ -58,6 +58,24 @@ def apply_vram_limit(device: str, percent) -> float:
     return cap_gb
 
 
+AUTO_OFFLOAD_MIN_VRAM_GB = 20.0
+
+
+def resolve_cpu_offload(device: str, requested):
+    """Turn the CPU Offload setting into a concrete mode.
+
+    "auto" keeps the whole model on the GPU when the card has at least 20 GB (RTX 3090 and 4090
+    class). Offloading there only adds transfer time. Smaller cards get "model". Explicit
+    settings are returned unchanged.
+    """
+    if requested != "auto":
+        return requested
+    if device != "cuda" or not torch.cuda.is_available():
+        return "none"
+    total_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
+    return "none" if total_gb >= AUTO_OFFLOAD_MIN_VRAM_GB else "model"
+
+
 def is_cuda_oom(exc: BaseException) -> bool:
     """True when the exception is a CUDA out-of-memory error."""
     if isinstance(exc, torch.cuda.OutOfMemoryError):

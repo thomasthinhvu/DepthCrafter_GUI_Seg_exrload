@@ -1,5 +1,6 @@
 import os
 import gc
+import importlib.util
 import numpy as np
 import torch
 import time
@@ -63,6 +64,8 @@ _ENABLE_XFORMERS_ATTENTION = True # Set to True or False to enable/disable xForm
 DEFAULT_DECODE_CHUNK_SIZE = 4 # Frames per VAE encode/decode call; matches the pipeline default.
 
 class DepthCrafterDemo:
+    _unet_compiled = False  # class-level default, so every code path can read it
+
     def __init__(
         self, 
         unet_path: str, 
@@ -72,10 +75,12 @@ class DepthCrafterDemo:
         local_files_only: bool = False,
         disable_xformers=False,
         vram_limit_percent=vram_guard.DEFAULT_VRAM_LIMIT_PERCENT,
+        compile_unet: bool = False,
     ):
         torch.backends.cudnn.benchmark = use_cudnn_benchmark
         self.device = pick_device()
         self.dtype = pick_dtype(self.device)
+        self._unet_compiled = False
         # Cap VRAM before the model loads, so the cap is measured against the desktop's usage only
         vram_guard.apply_vram_limit(self.device, vram_limit_percent)
         # fp16 weights are stored as a "fp16" variant; fp32 (CPU) loads the default files
@@ -96,8 +101,14 @@ class DepthCrafterDemo:
                 local_files_only=local_files_only
             )
             # for saving memory, we can offload the model to CPU, or even run the model sequentially to save more memory
-            
-            cpu_offload_lower = cpu_offload
+
+            # "auto" becomes "none" on 20 GB+ cards, so the model stays on the GPU and no transfers happen per shot
+            cpu_offload_lower = vram_guard.resolve_cpu_offload(self.device, cpu_offload)
+
+            if self.device == "cuda":
+                # channels_last lets cuDNN use its NHWC convolution kernels, which are faster on Ada and Ampere
+                self.pipe.unet.to(memory_format=torch.channels_last)
+                self.pipe.vae.to(memory_format=torch.channels_last)
 
             if self.device != "cuda":
                 # Accelerate offload hooks target CUDA. On MPS or CPU the whole pipeline stays on that device.
@@ -112,10 +123,14 @@ class DepthCrafterDemo:
             else:
                 # If the value is "none", "None", or any other unrecognized string/value
                 # (or the legacy string "None"), we default to full CUDA.
-                self.pipe.to("cuda:0") 
+                self.pipe.to("cuda:0")
                 _logger.info(f"CPU Offload set to '{cpu_offload}' (unrecognized/None option). Model loaded entirely on CUDA.")
 
-                
+            # torch.compile does not combine well with accelerate's offload hooks, so it is only used
+            # when the whole model is on the GPU. It is lazy: the first window of each new shape compiles.
+            if compile_unet and self.device == "cuda" and cpu_offload_lower not in ("model", "sequential"):
+                self._enable_unet_compile()
+
             # Decide if xFormers should be enabled:
             # It's only enabled if the global flag is True AND the GUI flag (disable_xformers) is False.
             # xFormers ships CUDA kernels only, so it is never enabled on MPS or CPU.
@@ -370,6 +385,26 @@ class DepthCrafterDemo:
             job_specific_metadata["_individual_metadata_path"] = None
         return None, job_specific_metadata
 
+    def _enable_unet_compile(self) -> None:
+        # torch.compile's Inductor backend generates Triton kernels on CUDA. Triton ships with torch on
+        # Linux, and preflight installs triton-windows on Windows. Without it, skip compiling up front
+        # instead of failing on the first shot.
+        if importlib.util.find_spec("triton") is None:
+            _logger.warning("torch.compile skipped: Triton is not installed, so the UNet runs in normal mode. "
+                            "On Windows, run the launcher once so preflight installs triton-windows.")
+            return
+        # nn.Module.compile() compiles the module in place, so the pipeline keeps the same UNet object.
+        # dynamic=False: each distinct window length gets its own graph (usually two: full and last window).
+        self.pipe.unet.compile(dynamic=False)
+        self._unet_compiled = True
+        _logger.info("torch.compile enabled for the UNet. The first window of each new shape is slower while it compiles.")
+
+    def _disable_unet_compile(self, exc: BaseException) -> None:
+        # Setting the compiled call to None makes the module run eagerly again.
+        self.pipe.unet._compiled_call_impl = None
+        self._unet_compiled = False
+        _logger.warning(f"torch.compile failed, continuing in eager mode. Error: {exc}")
+
     def _restore_vae_dtype(self) -> None:
         # The pipeline upcasts the VAE to fp32 for encoding; an out-of-memory error can stop it
         # before it casts back. Restore the working dtype so later shots run as before.
@@ -408,6 +443,10 @@ class DepthCrafterDemo:
                         decode_chunk_size=current_decode_chunk,
                     ).frames[0]
             except Exception as exc:
+                if self._unet_compiled and not vram_guard.is_cuda_oom(exc):
+                    # Compile failed (for example a missing compiler or Triton on this machine): retry eagerly once
+                    self._disable_unet_compile(exc)
+                    continue
                 if self.device != "cuda" or not vram_guard.is_cuda_oom(exc):
                     raise
                 out_of_memory = True
