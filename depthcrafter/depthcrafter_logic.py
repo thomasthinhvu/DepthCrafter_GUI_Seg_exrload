@@ -63,6 +63,21 @@ from typing import Optional, Tuple, List, Dict, Union
 _ENABLE_XFORMERS_ATTENTION = True # Set to True or False to enable/disable xFormers.
 DEFAULT_DECODE_CHUNK_SIZE = 4 # Frames per VAE encode/decode call; matches the pipeline default.
 
+def _apply_channels_last(module) -> None:
+    """Switch the 2D convolutions to channels_last, which cuDNN runs faster on Ada and Ampere GPUs.
+
+    Only Conv2d layers are converted. Module.to(memory_format=...) on the whole module fails on
+    5D weights (the temporal Conv3d layers of the UNet and VAE). A failure here only costs speed,
+    so it is logged and skipped instead of stopping the start-up.
+    """
+    try:
+        for sub in module.modules():
+            if isinstance(sub, torch.nn.Conv2d):
+                sub.to(memory_format=torch.channels_last)
+    except Exception as exc:
+        _logger.warning(f"channels_last skipped, running with the default memory layout: {exc}")
+
+
 class DepthCrafterDemo:
     _unet_compiled = False  # class-level default, so every code path can read it
 
@@ -106,9 +121,8 @@ class DepthCrafterDemo:
             cpu_offload_lower = vram_guard.resolve_cpu_offload(self.device, cpu_offload)
 
             if self.device == "cuda":
-                # channels_last lets cuDNN use its NHWC convolution kernels, which are faster on Ada and Ampere
-                self.pipe.unet.to(memory_format=torch.channels_last)
-                self.pipe.vae.to(memory_format=torch.channels_last)
+                _apply_channels_last(self.pipe.unet)
+                _apply_channels_last(self.pipe.vae)
 
             if self.device != "cuda":
                 # Accelerate offload hooks target CUDA. On MPS or CPU the whole pipeline stays on that device.
