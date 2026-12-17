@@ -44,7 +44,7 @@ CVPR 2025， **Highlight**
     *   **Noise augmentation per chunk:** the noise is drawn chunk by chunk, not for the whole clip at once, so for the same seed the output can differ slightly from earlier versions. The change is at the noise level.
     *   **CPU Offload `auto` (new default):** on cards with 20 GB VRAM or more (RTX 3090, 4090) the whole model stays on the GPU, so no transfers happen per shot. Smaller cards get `model`. Explicit choices are kept. A config saved earlier keeps its old value, so set it to `auto` or `none` once.
     *   **Compile UNet (torch.compile + Triton):** new checkbox, on by default. It applies when CPU Offload resolves to `none`, and it generates Triton kernels, so Triton must be importable (bundled with torch on Linux, `triton-windows` installed by preflight on Windows). If Triton is missing, compilation is skipped with a warning. The first window of each new window length compiles and is slow (tens of seconds); later windows and shots run faster. If compilation fails on the machine, the run falls back to normal mode and logs a warning.
-    *   **channels_last:** the UNet and VAE use the channels-last memory layout on CUDA, which cuDNN runs faster on Ada and Ampere GPUs.
+    *   **channels_last:** the 2D convolutions of the UNet and VAE use the channels-last memory layout on CUDA, which cuDNN runs faster on Ada and Ampere GPUs. Only 2D convolutions are converted, and a failure here is logged and skipped instead of stopping the start-up.
 
 *   `[26-12-11]`
 
