@@ -1815,7 +1815,7 @@ class DepthCrafterGUI:
         self.widgets_to_disable_during_processing.append(self.process_as_segments_cb); row_idx += 1
 
         # Auto: switch long clips to segments when the whole clip would not fit in RAM
-        self.auto_segments_cb = ttk.Checkbutton(fs_frame, text="Auto segments for clips too long for RAM", variable=self.auto_segments_var)
+        self.auto_segments_cb = ttk.Checkbutton(fs_frame, text="Auto segments for clips too long for RAM", variable=self.auto_segments_var, command=self.toggle_merge_related_options_active_state)
         self.auto_segments_cb.grid(row=row_idx, column=0, columnspan=2, sticky="w", padx=5, pady=2)
         _create_hover_tooltip(self.auto_segments_cb, "auto_segments")
         self.widgets_to_disable_during_processing.append(self.auto_segments_cb); row_idx += 1
@@ -2983,9 +2983,17 @@ class DepthCrafterGUI:
         except Exception as e: 
             _logger.warning(f"Warning (GUI save_config): Could not save config: {e}")
 
+    def _merge_options_enabled(self):
+        # The merge options apply to segment outputs. With Auto on, a long clip may become segments
+        # without the checkbox being ticked, so the options stay enabled whenever either can apply.
+        if not hasattr(self, 'process_as_segments_var'):
+            return False
+        auto_on = hasattr(self, 'auto_segments_var') and bool(self.auto_segments_var.get())
+        return bool(self.process_as_segments_var.get()) or auto_on
+
     def toggle_dither_options_active_state(self, *args):
         if not (hasattr(self, 'process_as_segments_var') and hasattr(self, 'merge_dither_var')): return
-        active = self.process_as_segments_var.get() and self.merge_dither_var.get()
+        active = self._merge_options_enabled() and self.merge_dither_var.get()
         state = tk.NORMAL if active else tk.DISABLED
         for attr_name in ['lbl_dither_str', 'entry_dither_str']:
             if hasattr(self, attr_name):
@@ -2996,7 +3004,7 @@ class DepthCrafterGUI:
 
     def toggle_gamma_options_active_state(self, *args):
         if not (hasattr(self, 'process_as_segments_var') and hasattr(self, 'merge_gamma_correct_var')): return
-        active = self.process_as_segments_var.get() and self.merge_gamma_correct_var.get()
+        active = self._merge_options_enabled() and self.merge_gamma_correct_var.get()
         state = tk.NORMAL if active else tk.DISABLED
         for attr_name in ['lbl_gamma_val', 'entry_gamma_val']:
             if hasattr(self, attr_name):
@@ -3008,7 +3016,7 @@ class DepthCrafterGUI:
     def toggle_keep_npz_dependent_options_state(self, *args):
         if not (hasattr(self, 'process_as_segments_var') and hasattr(self, 'keep_intermediate_npz_var') and hasattr(self, 'keep_npz_dependent_widgets')):
             return
-        active = self.process_as_segments_var.get() and self.keep_intermediate_npz_var.get()
+        active = self._merge_options_enabled() and self.keep_intermediate_npz_var.get()
         state = tk.NORMAL if active else tk.DISABLED
         for widget in self.keep_npz_dependent_widgets:
             if hasattr(widget, 'configure'):
@@ -3019,7 +3027,7 @@ class DepthCrafterGUI:
 
     def toggle_merge_related_options_active_state(self, *args):
         if not hasattr(self, 'process_as_segments_var'): return
-        active = self.process_as_segments_var.get()
+        active = self._merge_options_enabled()
         current_processing_state = tk.DISABLED
         if hasattr(self, 'start_button') and self.start_button and hasattr(self, 'cancel_button') and self.cancel_button:
             try:
@@ -3051,7 +3059,7 @@ class DepthCrafterGUI:
 
     def toggle_percentile_norm_options_active_state(self, *args):
         if not (hasattr(self, 'process_as_segments_var') and hasattr(self, 'merge_percentile_norm_var')): return
-        active = self.process_as_segments_var.get() and self.merge_percentile_norm_var.get()
+        active = self._merge_options_enabled() and self.merge_percentile_norm_var.get()
         state = tk.NORMAL if active else tk.DISABLED
         for attr_name in ['lbl_low_perc', 'entry_low_perc', 'lbl_high_perc', 'entry_high_perc']:
             if hasattr(self, attr_name):

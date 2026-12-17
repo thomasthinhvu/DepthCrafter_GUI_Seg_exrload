@@ -47,6 +47,7 @@ CVPR 2025， **Highlight**
     *   **channels_last:** the 2D convolutions of the UNet and VAE use the channels-last memory layout on CUDA, which cuDNN runs faster on Ada and Ampere GPUs. Only 2D convolutions are converted, and a failure here is logged and skipped instead of stopping the start-up.
     *   **Auto segments (new default):** when "Process as Segments" is off, a source switches to segment mode only if its whole clip would need more than half of the system RAM in full-video mode. Shorter clips stay in full-video mode, which blends overlapping windows and has no seams. The log shows "Auto segments" when it switches. Turn off "Auto segments for clips too long for RAM" to keep full-video mode for every clip.
     *   **Process as Segments help text:** segment mode no longer saves VRAM, since the sliding window limits VRAM in both modes. It keeps RAM low for very long clips and saves each segment to disk as it finishes. It creates a seam at each boundary because segments do not overlap.
+    *   **Merge options follow Auto:** the Merged Output Options (dithering, gamma, normalization, alignment, Keep intermediate NPZ) stay enabled when Auto segments is on, because a long clip may be processed as segments without the checkbox ticked. They apply only to segment outputs. Full-video output uses the Full-Video Output format instead.
 
 *   `[26-12-11]`
 
